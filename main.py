@@ -2,37 +2,11 @@
 main.py
 
 Display and interaction code for the generative graph with pan and zoom controls,
-and scaled node sizes.
-
-Run this file. It opens a black-background window with a single root
-node in the middle. Click a node to expand it: generation.py is asked
-for neighbor data (given only the clicked node's position), and this
-file turns that data into real Node objects, adds edges, and draws
-everything.
-
-The graph is stored as a node dict + an edge set, not a tree, so
-cycles/loops are handled naturally - an edge is just an unordered pair
-of node ids, and nothing stops two different parents from eventually
-connecting to (or being connected through) the same node.
-
-Coordinate system:
-    Nodes store their position in WORLD coordinates, not screen
-    pixels. The root node sits at world (0, 0). world_to_screen()
-    converts a world coordinate to a screen pixel by scaling it and
-    shifting it so (0, 0) lands in the middle of the window. The
-    scale is set so that 1 world unit = 2 * NODE_RADIUS screen
-    pixels, so e.g. (-1, 1) is one full node-diameter away from the
-    origin. All click detection and drawing goes through this
-    conversion; generation.py still works purely in world
-    coordinates and never sees pixels.
-
-Requires: pip install pygame
+and scaled node sizes with accurate click detection.
 """
 
 import sys
-
 import pygame
-
 from generation import generate_neighbors
 
 WIDTH, HEIGHT = 1000, 700
@@ -65,8 +39,7 @@ def screen_to_world(px, py):
     return world_x, world_y
 
 class Node:
-    """A single graph node: id, WORLD-space position, color, and
-    whether it has already been expanded."""
+    """A single graph node: id, WORLD-space position, color, and expansion state."""
     _next_id = 0
 
     def __init__(self, x, y, color):
@@ -77,10 +50,13 @@ class Node:
         self.color = color
         self.expanded = False
 
-    def contains_point(self, screen_px, screen_py):
-        """Hit-test against a screen-space point."""
+    def contains_point(self, screen_px, screen_py, current_scale):
+        """Hit-test against a screen-space point, considering current scale."""
         screen_x, screen_y = world_to_screen(self.x, self.y)
-        return (screen_x - screen_px) ** 2 + (screen_y - screen_py) ** 2 <= NODE_RADIUS ** 2
+        scaled_radius = NODE_RADIUS * (current_scale / SCALE)
+        if scaled_radius < 1:
+            scaled_radius = 1
+        return (screen_x - screen_px) ** 2 + (screen_y - screen_py) ** 2 <= scaled_radius ** 2
 
 class Graph:
     """Holds all nodes and edges."""
@@ -108,10 +84,10 @@ class Graph:
             new_node = self.add_node(data["x"], data["y"], data["color"])
             self.add_edge(node.id, new_node.id)
 
-    def get_node_at(self, px, py):
-        """Return the topmost node containing the point."""
+    def get_node_at(self, px, py, current_scale):
+        """Return the topmost node containing the point, considering scale."""
         for node in reversed(list(self.nodes.values())):
-            if node.contains_point(px, py):
+            if node.contains_point(px, py, current_scale):
                 return node
         return None
 
@@ -167,16 +143,45 @@ def main():
                 running = False
 
             elif event.type == pygame.MOUSEBUTTONDOWN:
-                if event.button == 1:  # Left click
+                if event.button == 1:
                     mouse_x, mouse_y = event.pos
-                    clicked_node = graph.get_node_at(mouse_x, mouse_y)
+                    clicked_node = graph.get_node_at(mouse_x, mouse_y, scale)
                     if clicked_node is not None:
                         graph.expand_node(clicked_node)
-                elif event.button == 4:  # Wheel up -> zoom in
-                    scale *= 1.1
-                elif event.button == 5:  # Wheel down -> zoom out
-                    scale /= 1.1
-                elif event.button == 2:  # Middle mouse button down
+                elif event.button == 4:
+                    # Zoom in
+                    # Get world position under cursor before zoom
+                    mouse_x, mouse_y = pygame.mouse.get_pos()
+                    world_x_before, world_y_before = screen_to_world(mouse_x, mouse_y)
+
+                    # Adjust scale
+                    new_scale = scale * 1.1
+
+                    # Get world position under cursor after zoom
+                    world_x_after, world_y_after = screen_to_world(mouse_x, mouse_y)
+
+                    # Calculate the difference and adjust offsets to zoom towards cursor
+                    offset_x += (world_x_after - world_x_before) * new_scale
+                    offset_y += (world_y_after - world_y_before) * new_scale
+
+                    scale = new_scale
+
+                elif event.button == 5:
+                    # Zoom out
+                    mouse_x, mouse_y = pygame.mouse.get_pos()
+                    world_x_before, world_y_before = screen_to_world(mouse_x, mouse_y)
+
+                    new_scale = scale / 1.1
+
+                    world_x_after, world_y_after = screen_to_world(mouse_x, mouse_y)
+
+                    offset_x += (world_x_after - world_x_before) * new_scale
+                    offset_y += (world_y_after - world_y_before) * new_scale
+
+                    scale = new_scale
+
+                elif event.button == 2:
+                    # Middle mouse button for panning
                     pan_start = event.pos
 
             elif event.type == pygame.MOUSEBUTTONUP:
@@ -189,7 +194,40 @@ def main():
                     offset_x += dx
                     offset_y += dy
 
-        draw(screen, graph, font)
+        # Clear the screen each frame
+        screen.fill(BACKGROUND_COLOR)
+
+        # Draw edges first
+        for edge in graph.edges:
+            id_a, id_b = tuple(edge)
+            node_a = graph.nodes[id_a]
+            node_b = graph.nodes[id_b]
+            pygame.draw.line(
+                screen,
+                EDGE_COLOR,
+                world_to_screen(node_a.x, node_a.y),
+                world_to_screen(node_b.x, node_b.y),
+                2,
+            )
+
+        # Draw nodes
+        for node in graph.nodes.values():
+            screen_x, screen_y = world_to_screen(node.x, node.y)
+            scaled_radius = int(NODE_RADIUS * (scale / SCALE))
+            if scaled_radius < 1:
+                scaled_radius = 1
+            pygame.draw.circle(screen, node.color, (int(screen_x), int(screen_y)), scaled_radius)
+            pygame.draw.circle(
+                screen, NODE_OUTLINE_COLOR, (int(screen_x), int(screen_y)), scaled_radius, 2
+            )
+
+        # Draw hint text
+        hint = font.render(
+            "Click a node to generate its neighbors", True, (120, 120, 120)
+        )
+        screen.blit(hint, (12, HEIGHT - 28))
+
+        pygame.display.flip()
         clock.tick(60)
 
     pygame.quit()
