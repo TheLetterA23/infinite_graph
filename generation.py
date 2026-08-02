@@ -43,27 +43,64 @@ class Node:
         self.y = y
         self.color = color
 
-def generate_node(x, y):
-    random.seed(f"{SEED}:{x},{y}")
+def generate_node(x, y, space=''):
+    random.seed(f"{SEED}:{space}:{x},{y}")
     value = random.random()
     
     if value < EXSISTANCE_THRESHOLD:
         return None
 
-    return Node(x,y,(value * 255, value * 255, value * 255))
+    gray = int(value * 255)
+    return Node(x, y, (gray, gray, gray))
 
-def are_connected(node_a, node_b, connection_type, threshold):
+def are_connected(node_a, node_b, connection_type, threshold, space=''):
 
     if node_a is None or node_b is None:
         return False
 
-    random.seed(f"{SEED}:{connection_type}:{node_a.x},{node_a.y},{node_b.x},{node_b.y}")
+    random.seed(f"{SEED}:{space}:{connection_type}:{node_a.x},{node_a.y},{node_b.x},{node_b.y}")
     value = random.random()
 
-    random.seed(f"{SEED}:{connection_type}:{node_b.x},{node_b.y},{node_a.x},{node_a.y}")
+    random.seed(f"{SEED}:{space}:{connection_type}:{node_b.x},{node_b.y},{node_a.x},{node_a.y}")
     value += random.random()
     print(value)
     return value > threshold
+
+CHILD_THRESHOLD = 0.5
+
+
+def generate_children(x, y, max_distance):
+    """
+    Generate child nodes for a parent located at (x, y).
+
+    Parameters:
+        x, y: position of the parent node. This is the ONLY
+              information this function is given.
+
+    Returns:
+        A list of dicts, one per child, each shaped like:
+            {"x": float, "y": float, "color": (r, g, b)}
+        where x/y are offsets from the parent, not absolute world
+        coordinates.
+    """
+    print(f"node {x},{y} generating children...")
+    children = []
+
+    current = Node(x, y, (0, 0, 0))
+
+    for ny in range(y - max_distance, y + max_distance + 1):
+        for nx in range(x - max_distance, x + max_distance + 1):
+            if nx == x and ny == y:
+                continue
+
+            candidate = generate_node(nx, ny, f"{(x,y)}")
+            if are_connected(current, candidate, "children", CHILD_THRESHOLD):
+                children.append(
+                    {"x": candidate.x - x, "y": candidate.y - y, "color": candidate.color}
+                )
+
+    return children
+
 
 def generate_neighbors(x, y, max_distance):
     """

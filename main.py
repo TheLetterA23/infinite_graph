@@ -7,7 +7,7 @@ and scaled node sizes with accurate click detection.
 
 import sys
 import pygame
-from generation import generate_neighbors
+from generation import generate_neighbors, generate_children
 
 WIDTH, HEIGHT = 1000, 700
 BACKGROUND_COLOR = (0, 0, 0)
@@ -18,6 +18,15 @@ NODE_RADIUS = 18
 
 # 1 world unit = 2 * NODE_RADIUS screen pixels
 SCALE = 3 * NODE_RADIUS
+
+# How far out generate_children searches for children, in world cells.
+CHILD_SEARCH_DISTANCE = 2
+
+# view_mode is "normal" (the regular neighbor graph) or "children"
+# (right-clicked into a single node's child scene). child_root is the
+# Node whose children are currently being displayed while in that mode.
+view_mode = "normal"
+child_root = None
 
 # Initialize pan and zoom transformation variables
 offset_x, offset_y = 0, 0
@@ -49,6 +58,21 @@ class Node:
         self.y = y
         self.color = color
         self.expanded = False
+
+        # Children are a separate structure from neighbors and are
+        # never drawn in the normal graph view. None means "not
+        # generated yet"; an empty list means "generated, but this
+        # node turned out to have no children". Each child is stored
+        # as a dict {"x", "y", "color"} with x/y RELATIVE to this
+        # node, exactly as generate_children returns them.
+        self.children = None
+
+    def ensure_children_generated(self):
+        """Generate this node's children on demand (once) via
+        generation.py. Only called on right-click."""
+        if self.children is None:
+            self.children = generate_children(self.x, self.y, CHILD_SEARCH_DISTANCE)
+        return self.children
 
     def contains_point(self, screen_px, screen_py, current_scale):
         """Hit-test against a screen-space point, considering current scale."""
@@ -91,36 +115,59 @@ class Graph:
                 return node
         return None
 
+def draw_node_circle(screen, screen_x, screen_y, color, base_radius=NODE_RADIUS):
+    scaled_radius = int(base_radius * (scale / SCALE))
+    if scaled_radius < 1:
+        scaled_radius = 1
+    pygame.draw.circle(screen, color, (int(screen_x), int(screen_y)), scaled_radius)
+    pygame.draw.circle(screen, NODE_OUTLINE_COLOR, (int(screen_x), int(screen_y)), scaled_radius, 2)
+
+
 def draw(screen, graph, font):
     screen.fill(BACKGROUND_COLOR)
 
-    # Draw edges
-    for edge in graph.edges:
-        id_a, id_b = tuple(edge)
-        node_a = graph.nodes[id_a]
-        node_b = graph.nodes[id_b]
-        pygame.draw.line(
-            screen,
-            EDGE_COLOR,
-            world_to_screen(node_a.x, node_a.y),
-            world_to_screen(node_b.x, node_b.y),
-            2,
-        )
+    if view_mode == "children":
+        # Child scene: only child_root and its children are visible.
+        # child_root is drawn at its own (relative) origin - i.e. we
+        # treat it as if it were sitting at world (0, 0) for this
+        # view - and each child is drawn at its stored offset from
+        # child_root, since generate_children already returns
+        # coordinates relative to the parent.
+        for child in child_root.children:
+            child_screen = world_to_screen(child["x"], child["y"])
+            pygame.draw.line(
+                screen, EDGE_COLOR, world_to_screen(0, 0), child_screen, 2
+            )
 
-    # Draw nodes with size scaled by zoom
-    for node in graph.nodes.values():
-        screen_x, screen_y = world_to_screen(node.x, node.y)
-        scaled_radius = int(NODE_RADIUS * (scale / SCALE))
-        if scaled_radius < 1:
-            scaled_radius = 1
-        pygame.draw.circle(screen, node.color, (int(screen_x), int(screen_y)), scaled_radius)
-        pygame.draw.circle(
-            screen, NODE_OUTLINE_COLOR, (int(screen_x), int(screen_y)), scaled_radius, 2
-        )
+        for child in child_root.children:
+            screen_x, screen_y = world_to_screen(child["x"], child["y"])
+            draw_node_circle(screen, screen_x, screen_y, child["color"],NODE_RADIUS/3)
 
-    hint = font.render(
-        "Click a node to generate its neighbors", True, (120, 120, 120)
-    )
+        root_screen_x, root_screen_y = world_to_screen(0, 0)
+        draw_node_circle(screen, root_screen_x, root_screen_y, child_root.color)
+
+        hint_text = "Viewing children - press Backspace to go back"
+    else:
+        # Normal scene: the full neighbor graph.
+        for edge in graph.edges:
+            id_a, id_b = tuple(edge)
+            node_a = graph.nodes[id_a]
+            node_b = graph.nodes[id_b]
+            pygame.draw.line(
+                screen,
+                EDGE_COLOR,
+                world_to_screen(node_a.x, node_a.y),
+                world_to_screen(node_b.x, node_b.y),
+                2,
+            )
+
+        for node in graph.nodes.values():
+            screen_x, screen_y = world_to_screen(node.x, node.y)
+            draw_node_circle(screen, screen_x, screen_y, node.color)
+
+        hint_text = "Left-click: generate neighbors   Right-click: view children"
+
+    hint = font.render(hint_text, True, (120, 120, 120))
     screen.blit(hint, (12, HEIGHT - 28))
     pygame.display.flip()
 
@@ -131,7 +178,7 @@ def main():
     clock = pygame.time.Clock()
     font = pygame.font.SysFont(None, 22)
 
-    global offset_x, offset_y, scale, pan_start
+    global offset_x, offset_y, scale, pan_start, view_mode, child_root
 
     graph = Graph()
     graph.add_node(0, 0, ROOT_COLOR)
@@ -142,12 +189,33 @@ def main():
             if event.type == pygame.QUIT:
                 running = False
 
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_BACKSPACE and view_mode == "children":
+                    view_mode = "normal"
+                    child_root = None
+
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 if event.button == 1:
                     mouse_x, mouse_y = event.pos
+                    if view_mode == "children":
+                        # Left-click does nothing to child dots for
+                        # now - they're just displayed, not expanded.
+                        pass
+                    else:
+                        clicked_node = graph.get_node_at(mouse_x, mouse_y, scale)
+                        if clicked_node is not None:
+                            graph.expand_node(clicked_node)
+
+                elif event.button == 3 and view_mode == "normal":
+                    # Right-click: generate (if needed) and enter
+                    # this node's child scene.
+                    mouse_x, mouse_y = event.pos
                     clicked_node = graph.get_node_at(mouse_x, mouse_y, scale)
                     if clicked_node is not None:
-                        graph.expand_node(clicked_node)
+                        clicked_node.ensure_children_generated()
+                        child_root = clicked_node
+                        view_mode = "children"
+
                 elif event.button == 4:
                     # Zoom in
                     # Get world position under cursor before zoom
@@ -194,40 +262,7 @@ def main():
                     offset_x += dx
                     offset_y += dy
 
-        # Clear the screen each frame
-        screen.fill(BACKGROUND_COLOR)
-
-        # Draw edges first
-        for edge in graph.edges:
-            id_a, id_b = tuple(edge)
-            node_a = graph.nodes[id_a]
-            node_b = graph.nodes[id_b]
-            pygame.draw.line(
-                screen,
-                EDGE_COLOR,
-                world_to_screen(node_a.x, node_a.y),
-                world_to_screen(node_b.x, node_b.y),
-                2,
-            )
-
-        # Draw nodes
-        for node in graph.nodes.values():
-            screen_x, screen_y = world_to_screen(node.x, node.y)
-            scaled_radius = int(NODE_RADIUS * (scale / SCALE))
-            if scaled_radius < 1:
-                scaled_radius = 1
-            pygame.draw.circle(screen, node.color, (int(screen_x), int(screen_y)), scaled_radius)
-            pygame.draw.circle(
-                screen, NODE_OUTLINE_COLOR, (int(screen_x), int(screen_y)), scaled_radius, 2
-            )
-
-        # Draw hint text
-        hint = font.render(
-            "Click a node to generate its neighbors", True, (120, 120, 120)
-        )
-        screen.blit(hint, (12, HEIGHT - 28))
-
-        pygame.display.flip()
+        draw(screen, graph, font)
         clock.tick(60)
 
     pygame.quit()
