@@ -206,15 +206,20 @@ def main():
                         if clicked_node is not None:
                             graph.expand_node(clicked_node)
 
-                elif event.button == 3 and view_mode == "normal":
+                elif event.button == 3:
                     # Right-click: generate (if needed) and enter
                     # this node's child scene.
                     mouse_x, mouse_y = event.pos
                     clicked_node = graph.get_node_at(mouse_x, mouse_y, scale)
-                    if clicked_node is not None:
-                        clicked_node.ensure_children_generated()
-                        child_root = clicked_node
-                        view_mode = "children"
+                    if view_mode == "normal":
+                        if clicked_node is not None:
+                            clicked_node.ensure_children_generated()
+                            child_root = clicked_node
+                            view_mode = "children"
+                    elif view_mode == "children":
+                        view_mode = "normal"
+                        child_root = None
+
 
                 elif event.button == 4:
                     # Zoom in
